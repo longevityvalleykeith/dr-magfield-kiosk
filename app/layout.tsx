@@ -12,8 +12,24 @@ const BUILD = buildIdentity({
 })
 
 export const metadata: Metadata = {
-  title: 'DR MAGfield — Experience Lounge',
-  description: 'Malaysia\'s First Golf Club Bio-Energetic Therapy Lounge. Turn Pain into Pure Performance.',
+  metadataBase: new URL('https://dr-magfield-kiosk-krpm.vercel.app'),
+  title: 'DR MAGfield',
+  description: 'DR MAGfield',
+  alternates: {
+    canonical: 'https://dr-magfield-kiosk-krpm.vercel.app/',
+  },
+  openGraph: {
+    siteName: 'DR MAGfield',
+    title: 'DR MAGfield',
+    description: 'DR MAGfield',
+    url: 'https://dr-magfield-kiosk-krpm.vercel.app/',
+    type: 'website',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'DR MAGfield',
+    description: 'DR MAGfield',
+  },
   manifest: '/manifest.json',
   appleWebApp: { capable: true, statusBarStyle: 'black-translucent', title: 'DR MAGfield' },
 }

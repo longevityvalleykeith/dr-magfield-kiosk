@@ -4,7 +4,7 @@ import EnrollForm from './EnrollForm'
 export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
-  title: 'DR MAGfield — Set up this tablet',
+  title: 'DR MAGfield',
   robots: { index: false, follow: false },
 }
 
