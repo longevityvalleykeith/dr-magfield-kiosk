@@ -16,7 +16,7 @@ const ROUTES = MANIFEST.routes
 
 const OWN_BRAND_RE = /^DR MAGfield$/
 const FOREIGN_OR_TAGLINE_RE =
-  /\bBMW\s+Wellness\b|美康养生|\bPing\s+Care\b|Experience Lounge|Turn Pain into Pure Performance|Bio-Energetic/i
+  /\bBMW\s+Wellness\b|美康养身|美康养生|\bPing\s+Care\b|Experience Lounge|Turn Pain into Pure Performance|Bio-Energetic/i
 const TALK_OR_UNBUILT_RE =
   /\/api\/talk\b|api\/talk\.ts|talk\s+to\s+(?:ai|us|specialist)|live\s+voice|start\s+voice|\/checkout\b|\/voucher-wallet\b|\/order-again\b|elevenlabs|convai-widget/i
 
@@ -25,8 +25,18 @@ function validateHeaders(route, headers) {
   const csp = headers['content-security-policy'] ?? ''
   if (!csp) errors.push(`missing CSP on ${route}`)
   if (!/\bframe-ancestors\s+'none'/.test(csp)) errors.push(`missing frame-ancestors 'none' on ${route}`)
+  if (!/\bobject-src\s+'none'/.test(csp)) errors.push(`missing object-src 'none' on ${route}`)
+  if (!/\bbase-uri\s+'self'/.test(csp)) errors.push(`missing base-uri 'self' on ${route}`)
+  if (!/\bform-action\s+'self'/.test(csp)) errors.push(`missing form-action 'self' on ${route}`)
   if (/unsafe-eval/.test(csp)) errors.push(`forbidden unsafe-eval on ${route}`)
-  if (!/script-src\s+'self'\s+'nonce-[^';]+/.test(csp)) errors.push(`missing nonce script-src on ${route}`)
+  const isDynamicScan = (MANIFEST.dynamicRoutes ?? []).includes(route)
+  if (isDynamicScan) {
+    if (!/script-src\s+'self'\s+'nonce-[^';]+/.test(csp)) errors.push(`missing nonce script-src on ${route}`)
+  } else {
+    if (/\bscript-src\b|\bdefault-src\b/i.test(csp)) {
+      errors.push(`prebuilt static route ${route} must not set script-src or default-src`)
+    }
+  }
   if (headers['x-frame-options'] !== 'DENY') errors.push(`missing XFO DENY on ${route}`)
   if (headers['x-content-type-options'] !== 'nosniff') errors.push(`missing nosniff on ${route}`)
   const pp = headers['permissions-policy'] ?? ''
@@ -146,6 +156,9 @@ test('3. Negative controls (headers): removing any required header or inverting 
 
   const clobberedScan = { ...buildSecurityHeaders('/scan', 'testnonce123'), 'permissions-policy': 'camera=(), microphone=(), geolocation=()' }
   assert.ok(validateHeaders('/scan', clobberedScan).some((e) => /expected camera=\(self\)/.test(e)))
+
+  const blockingStaticScript = { ...rootH, 'content-security-policy': `script-src 'self'; ${rootH['content-security-policy']}` }
+  assert.ok(validateHeaders('/', blockingStaticScript).some((e) => /must not set script-src/.test(e)))
 })
 
 test('4. Restored controls pass cleanly across all routes', () => {

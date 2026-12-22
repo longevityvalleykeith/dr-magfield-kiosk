@@ -7,11 +7,20 @@
   "approvedAddress": "https://dr-magfield-kiosk-krpm.vercel.app/",
   "expectedSiteName": "DR MAGfield",
   "ownBrandPattern": "^DR MAGfield$",
-  "foreignBrandPattern": "\\bBMW Wellness\\b|美康养生|\\bPing Care\\b",
+  "foreignBrandPattern": "\\bBMW Wellness\\b|美康养身|美康养生|\\bPing Care\\b",
   "routes": [
     "/",
     "/rabbit-cup",
     "/rabbit-cup/success",
+    "/scan",
+    "/scan/enroll"
+  ],
+  "prebuiltRoutes": [
+    "/",
+    "/rabbit-cup",
+    "/rabbit-cup/success"
+  ],
+  "dynamicRoutes": [
     "/scan",
     "/scan/enroll"
   ],

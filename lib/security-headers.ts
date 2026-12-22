@@ -1,14 +1,23 @@
 /**
  * Route-aware Class 2 Next.js security header builder for DR MAGfield Kiosk.
- * Preserves camera=(self), no-store, no-referrer, and noindex on /scan* while
- * enforcing CSP (frame-ancestors 'none'), X-Frame-Options, nosniff, and
- * microphone=() across all routes.
+ * - Pre-built static routes (/ , /rabbit-cup, /rabbit-cup/success) and non-/scan
+ *   API routes receive the slim CSP (frame-ancestors 'none'; object-src 'none';
+ *   base-uri 'self'; form-action 'self') with NO script-src/default-src so
+ *   un-nonced Next.js static hydration scripts are never blocked.
+ * - Dynamic /scan* routes receive per-request nonce CSP + 10-19 P3 font-src 'self'
+ *   + camera=(self), no-store, no-referrer, and noindex, nofollow.
  */
+
+export const SLIM_PREBUILT_CSP =
+  "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+
+export function isScanPageRoute(pathname: string): boolean {
+  return pathname === '/scan' || pathname.startsWith('/scan/')
+}
 
 export function isScanOrWellnessRoute(pathname: string): boolean {
   return (
-    pathname === '/scan' ||
-    pathname.startsWith('/scan/') ||
+    isScanPageRoute(pathname) ||
     pathname.startsWith('/api/wellness/')
   )
 }
@@ -17,19 +26,15 @@ export function buildContentSecurityPolicy(
   nonce: string,
   pathname = '/',
 ): string {
-  const isScan = pathname === '/scan' || pathname.startsWith('/scan/')
-  const styleSrc = isScan
-    ? "style-src 'self' 'unsafe-inline'"
-    : "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com"
-  const fontSrc = isScan
-    ? "font-src 'self'"
-    : "font-src 'self' https://fonts.gstatic.com"
+  if (!isScanPageRoute(pathname)) {
+    return SLIM_PREBUILT_CSP
+  }
 
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}'`,
-    styleSrc,
-    fontSrc,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
     "img-src 'self' data:",
     "connect-src 'self' https://*.longevityvalley.ai https://*.vercel.app",
     "frame-src 'none'",

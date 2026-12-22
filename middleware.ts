@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { buildSecurityHeaders } from '@/lib/security-headers'
+import { buildSecurityHeaders, isScanPageRoute } from '@/lib/security-headers'
 
 function generateNonce(): string {
   const bytes = new Uint8Array(16)
@@ -12,12 +12,15 @@ function generateNonce(): string {
 }
 
 export function middleware(request: NextRequest) {
+  const pathname = request.nextUrl.pathname
   const nonce = generateNonce()
-  const securityHeaders = buildSecurityHeaders(request.nextUrl.pathname, nonce)
+  const securityHeaders = buildSecurityHeaders(pathname, nonce)
 
   const requestHeaders = new Headers(request.headers)
-  requestHeaders.set('x-nonce', nonce)
-  requestHeaders.set('content-security-policy', securityHeaders['content-security-policy'])
+  if (isScanPageRoute(pathname)) {
+    requestHeaders.set('x-nonce', nonce)
+    requestHeaders.set('content-security-policy', securityHeaders['content-security-policy'])
+  }
 
   const response = NextResponse.next({ request: { headers: requestHeaders } })
   for (const [key, value] of Object.entries(securityHeaders)) {
