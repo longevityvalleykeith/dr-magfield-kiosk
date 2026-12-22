@@ -142,7 +142,7 @@ test('3. Negative controls (headers): removing any required header or inverting 
   const noCsp = { ...rootH }; delete noCsp['content-security-policy']
   assert.ok(validateHeaders('/', noCsp).some((e) => /missing CSP/.test(e)))
 
-  const noFrameAnc = { ...rootH, 'content-security-policy': rootH['content-security-policy'].replace(/;\s*frame-ancestors\s+'none'/, '') }
+  const noFrameAnc = { ...rootH, 'content-security-policy': rootH['content-security-policy'].replace(/(^|;\s*)frame-ancestors\s+'none'(;|$)/, '$2') }
   assert.ok(validateHeaders('/', noFrameAnc).some((e) => /frame-ancestors 'none'/.test(e)))
 
   const noXfo = { ...rootH }; delete noXfo['x-frame-options']
