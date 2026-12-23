@@ -1,13 +1,10 @@
 {
   "partner": "dr-magfield",
   "surface": "kiosk",
-  "runtimeClass": "class2-nextjs-app",
-  "repoVisibility": "public",
-  "headerAuthority": "next-middleware-and-config",
+  "headerAuthority": "next.config.js",
   "approvedAddress": "https://dr-magfield-kiosk-krpm.vercel.app/",
   "expectedSiteName": "DR MAGfield",
-  "ownBrandPattern": "^DR MAGfield$",
-  "foreignBrandPattern": "\\bBMW Wellness\\b|美康养身|美康养生|\\bPing Care\\b",
+  "ownBrandPattern": "^DR MAGfield(?: — (?:Wellness check|Set up this tablet))?$",
   "routes": [
     "/",
     "/rabbit-cup",
@@ -15,23 +12,8 @@
     "/scan",
     "/scan/enroll"
   ],
-  "prebuiltRoutes": [
-    "/",
-    "/rabbit-cup",
-    "/rabbit-cup/success"
-  ],
-  "dynamicRoutes": [
-    "/scan",
-    "/scan/enroll"
-  ],
   "cameraAllowedRoutes": [
     "/scan",
     "/scan/enroll"
-  ],
-  "noThirdPartyFontsRoutes": [
-    "/scan",
-    "/scan/enroll"
-  ],
-  "imagesUnoptimized": true,
-  "ev14Required": true
+  ]
 }

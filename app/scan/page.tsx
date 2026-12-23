@@ -7,7 +7,7 @@ import Kiosk from './Kiosk'
 export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
-  title: 'DR MAGfield',
+  title: 'DR MAGfield — Wellness check',
   robots: { index: false, follow: false },
 }
 
