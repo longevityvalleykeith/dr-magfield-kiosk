@@ -1,0 +1,19 @@
+{
+  "partner": "dr-magfield",
+  "surface": "kiosk",
+  "headerAuthority": "next.config.js",
+  "approvedAddress": "https://dr-magfield-kiosk-krpm.vercel.app/",
+  "expectedSiteName": "DR MAGfield",
+  "ownBrandPattern": "^DR MAGfield(?: — (?:Wellness check|Set up this tablet))?$",
+  "routes": [
+    "/",
+    "/rabbit-cup",
+    "/rabbit-cup/success",
+    "/scan",
+    "/scan/enroll"
+  ],
+  "cameraAllowedRoutes": [
+    "/scan",
+    "/scan/enroll"
+  ]
+}
