@@ -1,74 +1,19 @@
 /**
- * Live built-server CSP vs served inline <script> verification for DR MAGfield Kiosk.
- * Starts `next start` against `.next`, fetches every page route, and verifies that
- * every executable inline <script> in the served HTML is permitted by that same
- * HTTP response's Content-Security-Policy header.
+ * Headers, brand and inline scripts, checked on the running built site.
+ *
+ * Starts `next start` against `.next` with no settings at all, so the wellness check is off and no outside
+ * service can be called. Then asks for every page in app/, unknown addresses, and one wellness API address.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
-import { dirname, join } from 'node:path'
-import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import { PAGES, ROOT, brandErrors, headerErrors, inlineScripts, sourcePages } from './j5-site-rules.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const PAGE_ROUTES = ['/', '/rabbit-cup', '/rabbit-cup/success', '/scan', '/scan/enroll']
-const CAMERA_ALLOWED = new Set(['/scan', '/scan/enroll'])
-
-function parseCspDirectives(cspHeader) {
-  const directives = new Map()
-  for (const part of cspHeader.split(';')) {
-    const trimmed = part.trim()
-    if (!trimmed) continue
-    const [name, ...values] = trimmed.split(/\s+/)
-    directives.set(name.toLowerCase(), values)
-  }
-  return directives
-}
-
-export function findBlockedInlineScripts(html, cspHeader) {
-  const directives = parseCspDirectives(cspHeader)
-  const effective = directives.get('script-src') ?? directives.get('default-src') ?? null
-  const blocked = []
-
-  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi
-  let match
-  let idx = 0
-  while ((match = scriptRe.exec(html)) !== null) {
-    const attrs = match[1] ?? ''
-    if (/\bsrc\s*=/i.test(attrs)) continue
-    const typeMatch = attrs.match(/\btype\s*=\s*["']([^"']+)["']/i)
-    const scriptType = (typeMatch?.[1] ?? '').trim().toLowerCase()
-    if (scriptType === 'application/json' || scriptType === 'application/ld+json') {
-      continue
-    }
-
-    idx += 1
-    if (!effective) continue
-
-    const nonceTokens = new Set(
-      effective
-        .filter((token) => /^'nonce-[^']+'$/i.test(token))
-        .map((token) => token.slice("'nonce-".length, -1)),
-    )
-    const hasHash = effective.some((token) => /^'sha(256|384|512)-[^']+'$/i.test(token))
-    const allowsUnsafeInlineWithoutNonceOrHash =
-      effective.includes("'unsafe-inline'") && nonceTokens.size === 0 && !hasHash
-
-    const attrNonceMatch = attrs.match(/\bnonce\s*=\s*["']([^"']+)["']/i)
-    const attrNonce = attrNonceMatch?.[1] ?? ''
-
-    const allowedByNonce = attrNonce.length > 0 && nonceTokens.has(attrNonce)
-    if (!allowedByNonce && !allowsUnsafeInlineWithoutNonceOrHash) {
-      blocked.push({
-        index: idx,
-        hasAttrNonce: attrNonce.length > 0,
-        snippet: (match[2] ?? '').slice(0, 80),
-      })
-    }
-  }
-  return blocked
-}
+let baseUrl = ''
+let child = null
+const logs = []
 
 async function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -76,14 +21,13 @@ async function getFreePort() {
     srv.unref()
     srv.on('error', reject)
     srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address()
-      const port = typeof addr === 'object' && addr ? addr.port : 0
+      const { port } = srv.address()
       srv.close((err) => (err ? reject(err) : resolve(port)))
     })
   })
 }
 
-async function waitForServer(baseUrl, timeoutMs = 20_000) {
+async function waitForServer(timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
@@ -94,67 +38,69 @@ async function waitForServer(baseUrl, timeoutMs = 20_000) {
     }
     await new Promise((r) => setTimeout(r, 200))
   }
-  throw new Error(`Timed out waiting for built Next server at ${baseUrl}`)
+  throw new Error(`Timed out waiting for the built server at ${baseUrl}; logs: ${logs.join('')}`)
 }
 
-test('Live built server: every served route permits all its inline scripts under its own CSP and enforces J5 headers', async () => {
+before(async () => {
   const port = await getFreePort()
-  const baseUrl = `http://127.0.0.1:${port}`
+  baseUrl = `http://127.0.0.1:${port}`
   const nextBin = join(ROOT, 'node_modules', 'next', 'dist', 'bin', 'next')
-  const logs = []
-  const child = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(port)], {
+  child = spawn(process.execPath, [nextBin, 'start', '-H', '127.0.0.1', '-p', String(port)], {
     cwd: ROOT,
-    env: { ...process.env, NODE_ENV: 'production' },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   child.stdout?.on('data', (chunk) => logs.push(chunk.toString('utf8')))
   child.stderr?.on('data', (chunk) => logs.push(chunk.toString('utf8')))
+  await waitForServer()
+})
 
-  try {
-    await waitForServer(baseUrl)
-    for (const route of PAGE_ROUTES) {
-      const res = await fetch(`${baseUrl}${route}`, { redirect: 'manual' })
-      assert.equal(res.status, 200, `expected 200 on ${route}, got ${res.status}; logs: ${logs.join('')}`)
-      const html = await res.text()
-      const csp = res.headers.get('content-security-policy') ?? ''
-      assert.ok(csp.length > 0, `missing CSP on ${route}`)
-      assert.match(csp, /\bframe-ancestors\s+'none'/, `missing frame-ancestors 'none' on ${route}`)
-      assert.match(csp, /\bobject-src\s+'none'/, `missing object-src 'none' on ${route}`)
-      assert.match(csp, /\bbase-uri\s+'self'/, `missing base-uri 'self' on ${route}`)
-      assert.match(csp, /\bform-action\s+'self'/, `missing form-action 'self' on ${route}`)
-      assert.equal(res.headers.get('x-frame-options'), 'DENY', `missing XFO DENY on ${route}`)
-      assert.equal(res.headers.get('x-content-type-options'), 'nosniff', `missing nosniff on ${route}`)
+after(async () => {
+  if (!child || child.exitCode !== null) return
+  child.kill('SIGTERM')
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve() }, 3000)
+    child.once('exit', () => { clearTimeout(timer); resolve() })
+  })
+})
 
-      const pp = res.headers.get('permissions-policy') ?? ''
-      assert.match(pp, /\bmicrophone=\(\)/, `missing microphone=() on ${route}`)
-      if (CAMERA_ALLOWED.has(route)) {
-        assert.match(pp, /\bcamera=\(self\)/, `missing camera=(self) on ${route}`)
-        assert.equal(res.headers.get('cache-control'), 'no-store', `missing no-store on ${route}`)
-        assert.equal(res.headers.get('referrer-policy'), 'no-referrer', `missing no-referrer on ${route}`)
-        assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow', `missing noindex on ${route}`)
-      } else {
-        assert.match(pp, /\bcamera=\(\)/, `missing camera=() on ${route}`)
-        assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin', `missing referrer-policy on ${route}`)
-      }
+const get = (path) => fetch(`${baseUrl}${path}`, { redirect: 'manual' })
 
-      const blocked = findBlockedInlineScripts(html, csp)
-      assert.deepEqual(
-        blocked,
-        [],
-        `route ${route} served ${blocked.length} inline script(s) blocked by its own CSP (${csp}): ${JSON.stringify(blocked)}`,
-      )
-    }
-  } finally {
-    child.kill('SIGTERM')
-    await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL')
-        resolve()
-      }, 3000)
-      child.once('exit', () => {
-        clearTimeout(timer)
-        resolve()
-      })
-    })
-  }
+/** Headers as expected, and no executable inline script blocked by the policy served with it. */
+async function checkHtml(path, kind, status) {
+  const res = await get(path)
+  assert.equal(res.status, status, `${path}; logs: ${logs.join('')}`)
+  assert.deepEqual(headerErrors(path, kind, Object.fromEntries(res.headers)), [])
+  const html = await res.text()
+  const { count, blocked } = inlineScripts(html, res.headers.get('content-security-policy') ?? '')
+  assert.ok(count > 0, `${path} has no inline script, so the script check looked at nothing`)
+  assert.deepEqual(blocked, [], `${path} serves inline scripts that its own policy blocks`)
+  return html
+}
+
+test('Live: the list of pages is the list in app/', () => {
+  assert.deepEqual(sourcePages(), Object.keys(PAGES).sort())
+})
+
+for (const [path, kind] of Object.entries(PAGES)) {
+  test(`Live: ${path} carries its headers, runs its scripts and names only DR MAGfield`, async () => {
+    const html = await checkHtml(path, kind, 200)
+    assert.deepEqual(brandErrors(html), [], path)
+    if (kind === 'scan') assert.doesNotMatch(html, /fonts\.(?:googleapis|gstatic)\.com/, `${path} must load no third-party font`)
+  })
+}
+
+for (const [path, kind] of [['/no-such-page', 'site'], ['/api/no-such-route', 'site'], ['/scan/no-such-page', 'scan']]) {
+  test(`Live: the unknown address ${path} carries its headers too`, async () => {
+    await checkHtml(path, kind, 404)
+  })
+}
+
+test('Live: a wellness API address refuses while the check is off, and carries its headers', async () => {
+  // The handler's gate answers before it reads the request or calls anyone.
+  const path = '/api/wellness/booking'
+  const res = await fetch(`${baseUrl}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', redirect: 'manual' })
+  assert.equal(res.status, 503)
+  assert.deepEqual(await res.json(), { status: 'refused', code: 'CHECK_DISABLED' })
+  assert.deepEqual(headerErrors(path, 'wellnessApi', Object.fromEntries(res.headers)), [])
 })

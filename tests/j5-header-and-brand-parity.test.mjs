@@ -1,183 +1,168 @@
 /**
- * J5 Header, Brand Metadata Parity, Route-Aware Camera, Zero-Font P3, and
- * Public-Repo Zero-Leak Tests for DR MAGfield Kiosk.
+ * Headers and brand, checked on the built site without starting it.
+ *
+ * Headers: next.config.js is the only place they are set. When two of its rules set the same header for one
+ * path, the last one wins, so these tests work out the effective result per path with the framework's own
+ * route compiler. They do not read the config text. The same result is checked on a running server in
+ * j5-live-csp-scripts.test.mjs.
+ *
+ * Brand: see OWN_BRAND in j5-site-rules.mjs for what the check can and cannot catch.
  */
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { buildSecurityHeaders } from '../lib/security-headers.ts'
+import { DOORWAY_URL_CANON } from '../lib/standee.ts'
+import { ADDRESS, EXPECTED, OWN_BRAND, PAGES, ROOT, brandErrors, headerErrors, inlineScripts, sourcePages } from './j5-site-rules.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const require = createRequire(import.meta.url)
+const { default: loadCustomRoutes } = require('next/dist/lib/load-custom-routes.js')
+const { buildCustomRoute } = require('next/dist/lib/build-custom-route.js')
+const nextConfig = require('../next.config.js')
+
 const MANIFEST = JSON.parse(readFileSync(join(ROOT, 'fe-parity-manifest.json'), 'utf8'))
-const APPROVED_ADDRESS = MANIFEST.approvedAddress
-const ROUTES = MANIFEST.routes
+const HOME_HTML = join(ROOT, '.next', 'server', 'app', 'index.html')
+const homeHtml = () => {
+  assert.ok(existsSync(HOME_HTML), 'expected built .next/server/app/index.html: run npm run build first')
+  return readFileSync(HOME_HTML, 'utf8')
+}
 
-const OWN_BRAND_RE = /^DR MAGfield$/
-const FOREIGN_OR_TAGLINE_RE =
-  /\bBMW\s+Wellness\b|美康养身|美康养生|\bPing\s+Care\b|Experience Lounge|Turn Pain into Pure Performance|Bio-Energetic/i
+/** The headers `config` gives `pathname`: every matching rule in order, a later one replacing an earlier one. */
+async function effectiveHeaders(pathname, config = nextConfig) {
+  const { headers: rules } = await loadCustomRoutes(config)
+  const out = {}
+  for (const rule of rules) {
+    if (!new RegExp(buildCustomRoute('header', rule).regex, 'i').test(pathname)) continue
+    for (const { key, value } of rule.headers) out[key.toLowerCase()] = value
+  }
+  return out
+}
+
+const WELLNESS_ROUTES = readdirSync(join(ROOT, 'app', 'api', 'wellness')).map((name) => `/api/wellness/${name}`)
+const PATHS = [
+  ...Object.entries(PAGES),
+  ['/no-such-page', 'site'],
+  ['/scanner', 'site'], // starts like /scan but is not under it
+  ['/api/no-such-route', 'site'],
+  ['/api/wellness-other', 'site'],
+  ['/scan/no-such-page', 'scan'],
+  ['/scan/a/b', 'scan'],
+  ['/api/wellness/no-such-route', 'wellnessApi'],
+  ...WELLNESS_ROUTES.map((path) => [path, 'wellnessApi']),
+]
+
+test('1. The effective headers are right on every path', async () => {
+  assert.ok(WELLNESS_ROUTES.length >= 5, `only ${WELLNESS_ROUTES.length} wellness routes found`)
+  for (const [path, kind] of PATHS) {
+    const headers = await effectiveHeaders(path)
+    assert.deepEqual(headerErrors(path, kind, headers), [])
+    if (kind === 'site') assert.equal(headers['cache-control'], undefined, `${path} must keep the framework's own caching`)
+  }
+})
+
+test('2. Negative controls: rule order, each missing header and an added script rule are all caught', async () => {
+  // The site-wide rule placed last would switch the camera off on /scan and put the wider referrer policy back.
+  const rules = await nextConfig.headers()
+  const siteWide = rules.filter((r) => r.source === '/:path*')
+  assert.equal(siteWide.length, 1)
+  const siteWideLast = { ...nextConfig, headers: async () => [...rules.filter((r) => r.source !== '/:path*'), ...siteWide] }
+  const clobbered = headerErrors('/scan', 'scan', await effectiveHeaders('/scan', siteWideLast)).join('\n')
+  assert.match(clobbered, /permissions-policy is "camera=\(\)/)
+  assert.match(clobbered, /referrer-policy is "strict-origin-when-cross-origin"/)
+
+  for (const kind of ['site', 'scan', 'wellnessApi']) {
+    const path = { site: '/', scan: '/scan', wellnessApi: '/api/wellness/scan' }[kind]
+    const good = await effectiveHeaders(path)
+    for (const name of Object.keys(EXPECTED[kind]).filter((n) => EXPECTED[kind][n] !== null)) {
+      const { [name]: _removed, ...rest } = good
+      assert.equal(headerErrors(path, kind, rest).length, 1, `${path} without ${name}`)
+    }
+    const scripted = { ...good, 'content-security-policy': `script-src 'self'; ${good['content-security-policy']}` }
+    assert.equal(headerErrors(path, kind, scripted).length, 1, `${path} with a script rule`)
+  }
+  assert.equal(headerErrors('/', 'site', { ...(await effectiveHeaders('/')), 'x-robots-tag': 'noindex' }).length, 1)
+})
+
+test('3. Nothing runs in front of the pages: no middleware in the source or in the build', () => {
+  for (const dir of ['', 'src']) {
+    for (const ext of ['ts', 'js', 'mjs', 'tsx', 'jsx']) assert.equal(existsSync(join(ROOT, dir, `middleware.${ext}`)), false, `${dir}/middleware.${ext}`)
+  }
+  const built = JSON.parse(readFileSync(join(ROOT, '.next', 'server', 'middleware-manifest.json'), 'utf8'))
+  assert.deepEqual(Object.keys(built.middleware), [])
+})
+
+test('4. The prebuilt home names only DR MAGfield, points at its own address and carries the build stamp', () => {
+  const html = homeHtml()
+  assert.deepEqual(brandErrors(html), [])
+  assert.match(html, /data-build="drm-standee/)
+})
+
+test('5. Negative controls (brand): another name in any one tag is caught', () => {
+  const html = homeHtml()
+  const other = 'Some Other Brand'
+  const swapped = [html.replace(/(<title[^>]*>)[^<]*/i, `$1${other}`), html.replace(/(<title[^>]*>)[^<]*/i, `$1DR MAGfield | ${other}`)]
+  for (const name of ['description', 'og:site_name', 'og:title', 'og:description', 'twitter:title', 'twitter:description', 'apple-mobile-web-app-title']) {
+    swapped.push(html.replace(new RegExp(`(<meta (?:name|property)="${name}" content=")[^"]*`, 'i'), `$1${other}`))
+  }
+  swapped.push(html.replace('</body>', `<img src="/x.png" alt="${other}"></body>`))
+  swapped.push(html.replace(/(<link rel="canonical" href=")[^"]*/i, '$1https://other.example/'))
+  swapped.push(html.replace(/(<meta property="og:url" content=")[^"]*/i, '$1https://other.example/'))
+  for (const [i, changed] of swapped.entries()) {
+    assert.notEqual(changed, html, `control ${i} changed nothing`)
+    assert.equal(brandErrors(changed).length, 1, `control ${i}: ${JSON.stringify(brandErrors(changed))}`)
+  }
+})
+
+test('6. Image alt text in the source names only DR MAGfield', () => {
+  // The one image is drawn by the browser after load, so its alt text is not in the served HTML.
+  // Its text is the QR's address, and the default address is this site's own.
+  const allowed = new Set(['{`QR code for ${DOORWAY_URL}`}'])
+  assert.equal(new URL(DOORWAY_URL_CANON).origin, new URL(ADDRESS).origin)
+  let images = 0
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name)
+      if (statSync(p).isDirectory()) { walk(p); continue }
+      if (!/\.(tsx|jsx)$/.test(name)) continue
+      const src = readFileSync(p, 'utf8')
+      const tags = (src.match(/<(?:img|Image)\b/g) ?? []).length
+      const alts = [...src.matchAll(/\balt=(\{`[^`]*`\}|\{[^}]*\}|"[^"]*")/g)].map((m) => m[1])
+      assert.equal(alts.length, tags, `${p}: ${tags} images, ${alts.length} alt texts`)
+      for (const alt of alts) assert.ok(allowed.has(alt) || OWN_BRAND.test(alt.slice(1, -1)), `${p}: alt=${alt}`)
+      images += tags
+    }
+  }
+  walk(join(ROOT, 'app'))
+  assert.ok(images >= 1, 'the QR image was not found, so this check looked at nothing')
+})
+
+test('7. The manifest says what the tests check', () => {
+  const scanPages = Object.keys(PAGES).filter((p) => PAGES[p] === 'scan')
+  assert.deepEqual(sourcePages(), Object.keys(PAGES).sort())
+  assert.deepEqual([...MANIFEST.routes].sort(), Object.keys(PAGES).sort())
+  assert.deepEqual([...MANIFEST.cameraAllowedRoutes].sort(), scanPages.sort())
+  assert.equal(MANIFEST.approvedAddress, ADDRESS)
+  assert.equal(MANIFEST.ownBrandPattern, OWN_BRAND.source)
+  assert.equal(MANIFEST.headerAuthority, 'next.config.js')
+})
+
+test('8. The script check itself works: a policy with a nonce would block the prebuilt home', () => {
+  const html = homeHtml()
+  assert.ok(inlineScripts(html, "script-src 'self' 'nonce-abc'").blocked.length > 0)
+  assert.deepEqual(inlineScripts(html, EXPECTED.site['content-security-policy']).blocked, [])
+})
+
 const TALK_OR_UNBUILT_RE =
   /\/api\/talk\b|api\/talk\.ts|talk\s+to\s+(?:ai|us|specialist)|live\s+voice|start\s+voice|\/checkout\b|\/voucher-wallet\b|\/order-again\b|elevenlabs|convai-widget/i
 
-function validateHeaders(route, headers) {
-  const errors = []
-  const csp = headers['content-security-policy'] ?? ''
-  if (!csp) errors.push(`missing CSP on ${route}`)
-  if (!/\bframe-ancestors\s+'none'/.test(csp)) errors.push(`missing frame-ancestors 'none' on ${route}`)
-  if (!/\bobject-src\s+'none'/.test(csp)) errors.push(`missing object-src 'none' on ${route}`)
-  if (!/\bbase-uri\s+'self'/.test(csp)) errors.push(`missing base-uri 'self' on ${route}`)
-  if (!/\bform-action\s+'self'/.test(csp)) errors.push(`missing form-action 'self' on ${route}`)
-  if (/unsafe-eval/.test(csp)) errors.push(`forbidden unsafe-eval on ${route}`)
-  const isDynamicScan = (MANIFEST.dynamicRoutes ?? []).includes(route)
-  if (isDynamicScan) {
-    if (!/script-src\s+'self'\s+'nonce-[^';]+/.test(csp)) errors.push(`missing nonce script-src on ${route}`)
-  } else {
-    if (/\bscript-src\b|\bdefault-src\b/i.test(csp)) {
-      errors.push(`prebuilt static route ${route} must not set script-src or default-src`)
-    }
-  }
-  if (headers['x-frame-options'] !== 'DENY') errors.push(`missing XFO DENY on ${route}`)
-  if (headers['x-content-type-options'] !== 'nosniff') errors.push(`missing nosniff on ${route}`)
-  const pp = headers['permissions-policy'] ?? ''
-  if (!/\bmicrophone=\(\)/.test(pp)) errors.push(`missing microphone=() on ${route}`)
-  const expectsCameraSelf = MANIFEST.cameraAllowedRoutes.includes(route)
-  if (expectsCameraSelf && !/\bcamera=\(self\)/.test(pp)) {
-    errors.push(`expected camera=(self) on ${route}`)
-  }
-  if (!expectsCameraSelf && !/\bcamera=\(\)/.test(pp)) {
-    errors.push(`expected camera=() on ${route}`)
-  }
-  if (MANIFEST.noThirdPartyFontsRoutes.includes(route)) {
-    if (!/\bfont-src\s+'self'(?:;|$)/.test(csp)) {
-      errors.push(`10-19 P3 requires font-src 'self' on ${route}`)
-    }
-    if (/fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(csp)) {
-      errors.push(`10-19 P3 forbids 3rd-party font origins in CSP on ${route}`)
-    }
-  }
-  return errors
-}
-
-function parseBuiltMeta(html) {
-  const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i)
-  const canonicalMatch = html.match(/<link[^>]*rel="canonical"[^>]*href="([^"]*)"/i)
-  const ogUrlMatch = html.match(/<meta[^>]*property="og:url"[^>]*content="([^"]*)"/i)
-  const ogSiteNameMatch = html.match(/<meta[^>]*property="og:site_name"[^>]*content="([^"]*)"/i)
-  const ogTitleMatch = html.match(/<meta[^>]*property="og:title"[^>]*content="([^"]*)"/i)
-  const twTitleMatch = html.match(/<meta[^>]*name="twitter:title"[^>]*content="([^"]*)"/i)
-  const descMatch = html.match(/<meta[^>]*name="description"[^>]*content="([^"]*)"/i)
-  const ogDescMatch = html.match(/<meta[^>]*property="og:description"[^>]*content="([^"]*)"/i)
-  const twDescMatch = html.match(/<meta[^>]*name="twitter:description"[^>]*content="([^"]*)"/i)
-  return {
-    title: (titleMatch?.[1] ?? '').trim(),
-    canonical: canonicalMatch?.[1] ?? '',
-    ogUrl: ogUrlMatch?.[1] ?? '',
-    ogSiteName: (ogSiteNameMatch?.[1] ?? '').trim(),
-    ogTitle: (ogTitleMatch?.[1] ?? '').trim(),
-    twitterTitle: (twTitleMatch?.[1] ?? '').trim(),
-    description: (descMatch?.[1] ?? '').trim(),
-    ogDescription: (ogDescMatch?.[1] ?? '').trim(),
-    twitterDescription: (twDescMatch?.[1] ?? '').trim(),
-  }
-}
-
-function validateMetadata(meta, renderedTitle = meta.title) {
-  const errors = []
-  for (const [k, v] of [
-    ['<title>', meta.title],
-    ['rendered document.title', renderedTitle],
-    ['og:site_name', meta.ogSiteName],
-    ['og:title', meta.ogTitle],
-    ['twitter:title', meta.twitterTitle],
-    ['description', meta.description],
-    ['og:description', meta.ogDescription],
-    ['twitter:description', meta.twitterDescription],
-  ]) {
-    if (!OWN_BRAND_RE.test(v) || FOREIGN_OR_TAGLINE_RE.test(v)) {
-      errors.push(`${k} failed own-brand check: ${JSON.stringify(v)}`)
-    }
-  }
-  if (!meta.canonical || new URL(meta.canonical).href !== new URL(APPROVED_ADDRESS).href) {
-    errors.push(`canonical mismatch: ${meta.canonical}`)
-  }
-  if (!meta.ogUrl || new URL(meta.ogUrl).href !== new URL(APPROVED_ADDRESS).href) {
-    errors.push(`og:url mismatch: ${meta.ogUrl}`)
-  }
-  return errors
-}
-
-test('1. Healthy control: runtime headers, route-aware camera, prerendered HTML metadata, and EV-14 pass', () => {
-  for (const route of ROUTES) {
-    const h = buildSecurityHeaders(route, 'testnonce123')
-    assert.deepEqual(validateHeaders(route, h), [])
-  }
-  const homeHtmlPath = join(ROOT, '.next', 'server', 'app', 'index.html')
-  assert.ok(existsSync(homeHtmlPath), 'expected built .next/server/app/index.html — run npm run build first')
-  const homeHtml = readFileSync(homeHtmlPath, 'utf8')
-  const meta = parseBuiltMeta(homeHtml)
-  assert.deepEqual(validateMetadata(meta), [])
-  assert.match(homeHtml, /data-build="drm-standee/)
-})
-
-test('2a. Negative control (raw HTML): mixing <title> alone with healthy headers FAILS', () => {
-  assert.deepEqual(validateHeaders('/', buildSecurityHeaders('/', 'testnonce123')), [])
-  const homeHtml = readFileSync(join(ROOT, '.next', 'server', 'app', 'index.html'), 'utf8')
-  const mutatedHtml = homeHtml.replace(/<title[^>]*>[^<]*<\/title>/i, '<title>DR MAGfield — Experience Lounge</title>')
-  const errs = validateMetadata(parseBuiltMeta(mutatedHtml), 'DR MAGfield')
-  assert.equal(errs.length, 1)
-  assert.match(errs[0], /<title> failed own-brand check/)
-})
-
-test('2b. Negative control (rendered DOM): mutating runtime document.title alone FAILS', () => {
-  const homeHtml = readFileSync(join(ROOT, '.next', 'server', 'app', 'index.html'), 'utf8')
-  const meta = parseBuiltMeta(homeHtml)
-  const errs = validateMetadata(meta, 'BMW Wellness | DR MAGfield')
-  assert.equal(errs.length, 1)
-  assert.match(errs[0], /rendered document\.title failed own-brand check/)
-})
-
-test('3. Negative controls (headers): removing any required header or inverting /scan camera policy FAILS', () => {
-  const rootH = buildSecurityHeaders('/', 'testnonce123')
-  const noCsp = { ...rootH }; delete noCsp['content-security-policy']
-  assert.ok(validateHeaders('/', noCsp).some((e) => /missing CSP/.test(e)))
-
-  const noFrameAnc = { ...rootH, 'content-security-policy': rootH['content-security-policy'].replace(/(^|;\s*)frame-ancestors\s+'none'(;|$)/, '$2') }
-  assert.ok(validateHeaders('/', noFrameAnc).some((e) => /frame-ancestors 'none'/.test(e)))
-
-  const noXfo = { ...rootH }; delete noXfo['x-frame-options']
-  assert.ok(validateHeaders('/', noXfo).some((e) => /missing XFO DENY/.test(e)))
-
-  const noNosniff = { ...rootH }; delete noNosniff['x-content-type-options']
-  assert.ok(validateHeaders('/', noNosniff).some((e) => /missing nosniff/.test(e)))
-
-  const noMicDeny = { ...rootH, 'permissions-policy': 'camera=(), geolocation=(), payment=()' }
-  assert.ok(validateHeaders('/', noMicDeny).some((e) => /missing microphone=\(\)/.test(e)))
-
-  const clobberedScan = { ...buildSecurityHeaders('/scan', 'testnonce123'), 'permissions-policy': 'camera=(), microphone=(), geolocation=()' }
-  assert.ok(validateHeaders('/scan', clobberedScan).some((e) => /expected camera=\(self\)/.test(e)))
-
-  const blockingStaticScript = { ...rootH, 'content-security-policy': `script-src 'self'; ${rootH['content-security-policy']}` }
-  assert.ok(validateHeaders('/', blockingStaticScript).some((e) => /must not set script-src/.test(e)))
-})
-
-test('4. Restored controls pass cleanly across all routes', () => {
-  for (const route of ROUTES) {
-    assert.deepEqual(validateHeaders(route, buildSecurityHeaders(route, 'restorednonce')), [])
-  }
-  const homeHtml = readFileSync(join(ROOT, '.next', 'server', 'app', 'index.html'), 'utf8')
-  assert.deepEqual(validateMetadata(parseBuiltMeta(homeHtml), 'DR MAGfield'), [])
-})
-
-test('5. Zero /api/talk, unbuilt commerce, 3rd-party fonts, or microphone audio capture; public repo zero-leak', () => {
+test('9. Zero /api/talk, unbuilt commerce, 3rd-party fonts, or microphone audio capture; public repo zero-leak', () => {
   assert.equal(existsSync(join(ROOT, 'app', 'api', 'talk')), false)
   const layoutSrc = readFileSync(join(ROOT, 'app', 'layout.tsx'), 'utf8')
   assert.equal(/fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(layoutSrc), false)
   const kioskSrc = readFileSync(join(ROOT, 'app', 'scan', 'Kiosk.tsx'), 'utf8')
   assert.match(kioskSrc, /getUserMedia\(\{\s*audio:\s*false\b/)
-
-  const homeHtml = readFileSync(join(ROOT, '.next', 'server', 'app', 'index.html'), 'utf8')
-  assert.equal(TALK_OR_UNBUILT_RE.test(homeHtml), false)
+  assert.equal(TALK_OR_UNBUILT_RE.test(homeHtml()), false)
 
   const forbiddenPublic = [
     /\bgh[ops]_[A-Za-z0-9]{10,}/,
